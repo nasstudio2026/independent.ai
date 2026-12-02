@@ -68,6 +68,16 @@ create table if not exists public.nas_scheduled_tasks (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.nas_site_settings (
+  id text primary key,
+  site_paused boolean not null default false,
+  ai_paused boolean not null default false,
+  pause_message text not null default '',
+  refresh_version bigint not null default 0,
+  staff_password_hash text,
+  updated_at timestamptz not null default now()
+);
+
 create index if not exists idx_nas_chats_user on public.nas_chats(user_id, updated_at desc);
 create index if not exists idx_nas_messages_chat on public.nas_messages(chat_id, created_at asc);
 create index if not exists idx_nas_projects_user on public.nas_projects(user_id, created_at desc);

@@ -13,16 +13,22 @@ import {
   addChatMessage,
   adminCreateRedeemCode,
   adminDeleteRedeemCode,
+  adminResetUserCredits,
   adminSetUserTier,
+  bumpSiteRefreshVersion,
   checkAndIncrementUsage,
+  claimInitialStaffPassword,
   createChat,
   createGuestSession,
   createProject,
   createScheduledTask,
+  createStaffToken,
   deleteChat,
   deleteProject,
   deleteScheduledTask,
   getChatMessages,
+  getSiteSettings,
+  getStaffPasswordStatus,
   getStorageMode,
   getUserById,
   getUserWorkspace,
@@ -30,9 +36,13 @@ import {
   loginUser,
   redeemUpgradeCode,
   registerUser,
+  resetWebsiteState,
   saveScheduledTaskOutput,
   updateChat,
+  updateSiteSettings,
   verifySessionToken,
+  verifyStaffPasswordAttempt,
+  verifyStaffToken,
 } from './store.js';
 import type { UploadedImage, UserProfile } from '../src/types.js';
 
@@ -51,7 +61,9 @@ class HttpError extends Error {
 }
 
 export const SESSION_COOKIE_NAME = 'nas_session';
+export const STAFF_COOKIE_NAME = 'nas_staff_session';
 const THIRTY_DAYS_SEC = 30 * 24 * 60 * 60;
+const TWELVE_HOURS_SEC = 12 * 60 * 60;
 
 export function parseCookieValue(cookieHeader: string | undefined, name: string): string {
   if (!cookieHeader) return '';
@@ -77,6 +89,20 @@ function clearSessionCookie(res: ServerResponse): void {
   res.setHeader(
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function setStaffCookie(res: ServerResponse, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${STAFF_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${TWELVE_HOURS_SEC}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearStaffCookie(res: ServerResponse): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${STAFF_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
   );
 }
 
@@ -201,9 +227,45 @@ async function authenticateRequest(req: ApiRequest): Promise<{ user: UserProfile
   return { user, token };
 }
 
-function requireAdminUser(user: UserProfile): void {
-  if (user.isGuest || !user.isAdmin) {
-    throw new HttpError(403, 'Admin access denied. Restricted to authorized Nas Studio admins.');
+function hasStaffAuth(req: ApiRequest): boolean {
+  const headerToken = getHeaderString(req, 'x-staff-token').trim();
+  const cookieToken = parseCookieValue(getHeaderString(req, 'cookie'), STAFF_COOKIE_NAME);
+  const token = headerToken || cookieToken;
+  const usingCookieOnly = !headerToken && Boolean(cookieToken);
+  if (usingCookieOnly && !passesCookieCsrfCheck(req)) return false;
+  return verifyStaffToken(token);
+}
+
+function authenticateStaffRequest(req: ApiRequest): string {
+  const headerToken = getHeaderString(req, 'x-staff-token').trim();
+  const cookieToken = parseCookieValue(getHeaderString(req, 'cookie'), STAFF_COOKIE_NAME);
+  const token = headerToken || cookieToken;
+  const usingCookieOnly = !headerToken && Boolean(cookieToken);
+  if (usingCookieOnly && !passesCookieCsrfCheck(req)) {
+    throw new HttpError(403, 'Cross-site request blocked.');
+  }
+  if (!verifyStaffToken(token)) {
+    throw new HttpError(403, 'Staff password verification required.');
+  }
+  return token;
+}
+
+async function ensureWebsiteNotPaused(req: ApiRequest): Promise<void> {
+  if (hasStaffAuth(req)) return;
+  const settings = await getSiteSettings();
+  if (settings.sitePaused) {
+    throw new HttpError(
+      503,
+      settings.pauseMessage || 'The website is currently paused by the owner. Please check back soon.'
+    );
+  }
+}
+
+async function ensureAiNotPaused(req: ApiRequest): Promise<void> {
+  await ensureWebsiteNotPaused(req);
+  const settings = await getSiteSettings();
+  if (settings.aiPaused) {
+    throw new HttpError(503, 'All AIs are currently paused by the owner. Please check back soon.');
   }
 }
 
@@ -243,8 +305,83 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
   }
 
   try {
+    // --- Public Site Status & Staff Gate ---
+    if (method === 'GET' && pathname === '/api/site-status') {
+      const settings = await getSiteSettings();
+      sendJson(res, 200, settings);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/staff/status') {
+      const status = await getStaffPasswordStatus();
+      const headerToken = getHeaderString(req, 'x-staff-token').trim();
+      const cookieToken = parseCookieValue(getHeaderString(req, 'cookie'), STAFF_COOKIE_NAME);
+      const existingToken = headerToken || cookieToken;
+      const unlocked = verifyStaffToken(existingToken);
+      sendJson(res, 200, {
+        ...status,
+        unlocked,
+        staffToken: unlocked ? existingToken : null,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/staff/claim') {
+      const body = await readJsonBody(req);
+      const { password } = body as { password?: string };
+      if (!password || typeof password !== 'string') {
+        sendJson(res, 400, { error: 'Please enter a password.' });
+        return;
+      }
+      try {
+        await claimInitialStaffPassword(password);
+        const staffToken = createStaffToken();
+        setStaffCookie(res, staffToken);
+        sendJson(res, 200, { ok: true, staffToken });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not set staff password.';
+        const statusCode = /already/i.test(msg) ? 409 : 400;
+        sendJson(res, statusCode, { error: msg });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/staff/unlock') {
+      const body = await readJsonBody(req);
+      const { password } = body as { password?: string };
+      if (!password || typeof password !== 'string') {
+        sendJson(res, 400, { error: 'Please enter the staff password.' });
+        return;
+      }
+      const status = await getStaffPasswordStatus();
+      if (!status.configured) {
+        sendJson(res, 400, { error: 'No staff password has been configured yet.' });
+        return;
+      }
+      const ok = await verifyStaffPasswordAttempt(password);
+      if (!ok) {
+        sendJson(res, 401, { error: 'Incorrect password.' });
+        return;
+      }
+      const staffToken = createStaffToken();
+      setStaffCookie(res, staffToken);
+      sendJson(res, 200, { ok: true, staffToken });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/staff/logout') {
+      if (!passesCookieCsrfCheck(req)) {
+        sendJson(res, 403, { error: 'Cross-site request blocked.' });
+        return;
+      }
+      clearStaffCookie(res);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     // --- Auth Routes ---
     if (method === 'POST' && pathname === '/api/auth/register') {
+      await ensureWebsiteNotPaused(req);
       const body = await readJsonBody(req);
       const { email, password, name } = body as {
         email?: string;
@@ -291,6 +428,7 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
     }
 
     if (method === 'POST' && pathname === '/api/auth/guest') {
+      await ensureWebsiteNotPaused(req);
       try {
         const result = await createGuestSession();
         setSessionCookie(res, result.token);
@@ -391,6 +529,7 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
 
     // --- Chat + Vision + Jina Link Reading + Inline Image Generation ---
     if (method === 'POST' && pathname === '/api/chat/send') {
+      await ensureAiNotPaused(req);
       const { user: userProfile } = await authenticateRequest(req);
       const userId = userProfile.id;
       const body = (await readJsonBody(req)) as {
@@ -523,6 +662,7 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
 
     // --- Dedicated Image Studio Endpoint ---
     if (method === 'POST' && pathname === '/api/images/generate') {
+      await ensureAiNotPaused(req);
       const { user } = await authenticateRequest(req);
       const userId = user.id;
       const body = await readJsonBody(req);
@@ -601,6 +741,7 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
 
     const taskRunMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/run$/);
     if (method === 'POST' && taskRunMatch) {
+      await ensureAiNotPaused(req);
       const { user } = await authenticateRequest(req);
       const userId = user.id;
       const workspace = await getUserWorkspace(userId);
@@ -647,22 +788,23 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
       return;
     }
 
-    // --- Admin Routes ---
+    // --- Admin Routes (Credits, Codes, Users) ---
     if (method === 'GET' && pathname === '/api/admin/overview') {
-      const { user } = await authenticateRequest(req);
-      requireAdminUser(user);
-      const overview = await listAllUsersAndCodes();
+      authenticateStaffRequest(req);
+      const [overview, siteSettings] = await Promise.all([
+        listAllUsersAndCodes(),
+        getSiteSettings(),
+      ]);
       const schemaPath = path.resolve(process.cwd(), 'supabase_schema.sql');
       const supabaseSchemaSql = fs.existsSync(schemaPath)
         ? fs.readFileSync(schemaPath, 'utf-8')
         : SUPABASE_SCHEMA_SQL;
-      sendJson(res, 200, { ...overview, supabaseSchemaSql });
+      sendJson(res, 200, { ...overview, siteSettings, supabaseSchemaSql });
       return;
     }
 
     if (method === 'POST' && pathname === '/api/admin/upgrade-user') {
-      const { user } = await authenticateRequest(req);
-      requireAdminUser(user);
+      authenticateStaffRequest(req);
       const body = await readJsonBody(req);
       const { userId, tier, durationDays } = body as {
         userId?: string;
@@ -678,9 +820,21 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/admin/reset-credits') {
+      authenticateStaffRequest(req);
+      const body = await readJsonBody(req);
+      const { userId } = body as { userId?: string };
+      if (!userId || typeof userId !== 'string') {
+        sendJson(res, 400, { error: 'Valid userId is required.' });
+        return;
+      }
+      const updatedUser = await adminResetUserCredits(userId);
+      sendJson(res, 200, { user: updatedUser });
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/admin/codes') {
-      const { user } = await authenticateRequest(req);
-      requireAdminUser(user);
+      authenticateStaffRequest(req);
       const body = await readJsonBody(req);
       const { code, tier, durationDays, maxUses, note } = body as {
         code?: string;
@@ -699,7 +853,7 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
         durationDays: durationDays || 30,
         maxUses: maxUses || 1,
         note,
-        createdBy: user.email || 'admin',
+        createdBy: 'staff',
       });
       sendJson(res, 200, { code: created });
       return;
@@ -707,10 +861,37 @@ export async function handleApiRequest(req: ApiRequest, res: ServerResponse): Pr
 
     const adminCodeMatch = pathname.match(/^\/api\/admin\/codes\/([^/]+)$/);
     if (method === 'DELETE' && adminCodeMatch) {
-      const { user } = await authenticateRequest(req);
-      requireAdminUser(user);
+      authenticateStaffRequest(req);
       await adminDeleteRedeemCode(safeDecodeParam(adminCodeMatch[1]));
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // --- Owner Routes (Pause Website, Pause AIs, Refresh All, Reset Website) ---
+    if (method === 'POST' && pathname === '/api/owner/site-settings') {
+      authenticateStaffRequest(req);
+      const body = await readJsonBody(req);
+      const { sitePaused, aiPaused, pauseMessage } = body as {
+        sitePaused?: boolean;
+        aiPaused?: boolean;
+        pauseMessage?: string;
+      };
+      const siteSettings = await updateSiteSettings({ sitePaused, aiPaused, pauseMessage });
+      sendJson(res, 200, { siteSettings });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/owner/refresh-all') {
+      authenticateStaffRequest(req);
+      const siteSettings = await bumpSiteRefreshVersion();
+      sendJson(res, 200, { siteSettings });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/owner/reset-website') {
+      authenticateStaffRequest(req);
+      const siteSettings = await resetWebsiteState();
+      sendJson(res, 200, { ok: true, siteSettings });
       return;
     }
 

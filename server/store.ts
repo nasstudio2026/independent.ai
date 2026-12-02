@@ -11,6 +11,7 @@ import type {
   Project,
   RedeemCode,
   ScheduledTask,
+  SiteSettings,
   Tier,
   UploadedImage,
   UserProfile,
@@ -50,6 +51,18 @@ interface StoredUserRecord {
   createdAt: string;
 }
 
+interface StoredSiteSettings extends SiteSettings {
+  staffPasswordHash: string | null;
+}
+
+const DEFAULT_SITE_SETTINGS: StoredSiteSettings = {
+  sitePaused: false,
+  aiPaused: false,
+  pauseMessage: '',
+  refreshVersion: 0,
+  staffPasswordHash: null,
+};
+
 interface LocalDbSchema {
   users: Record<string, StoredUserRecord>;
   projects: Record<string, Project & { userId: string }>;
@@ -57,6 +70,7 @@ interface LocalDbSchema {
   messages: Record<string, ChatMessage & { userId: string }>;
   tasks: Record<string, ScheduledTask & { userId: string }>;
   codes: Record<string, RedeemCode>;
+  siteSettings: StoredSiteSettings;
 }
 
 const IS_SERVERLESS = Boolean(
@@ -100,6 +114,10 @@ function loadLocalDb(): LocalDbSchema {
         messages: parsed.messages || {},
         tasks: parsed.tasks || {},
         codes: parsed.codes || {},
+        siteSettings: {
+          ...DEFAULT_SITE_SETTINGS,
+          ...(parsed.siteSettings || {}),
+        },
       };
     }
   } catch (err) {
@@ -112,6 +130,7 @@ function loadLocalDb(): LocalDbSchema {
     messages: {},
     tasks: {},
     codes: {},
+    siteSettings: { ...DEFAULT_SITE_SETTINGS },
   };
 }
 
@@ -180,6 +199,44 @@ export function verifySessionToken(token: string | undefined | null): string | n
     return parsed.uid;
   } catch {
     return null;
+  }
+}
+
+const STAFF_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+export function createStaffToken(): string {
+  const payload = Buffer.from(
+    JSON.stringify({ purpose: 'staff', exp: Date.now() + STAFF_SESSION_TTL_MS }),
+    'utf-8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyStaffToken(token: string | undefined | null): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      purpose?: string;
+      exp?: number;
+    };
+    return parsed.purpose === 'staff' && Boolean(parsed.exp && parsed.exp >= Date.now());
+  } catch {
+    return false;
   }
 }
 
@@ -1063,4 +1120,240 @@ export async function adminDeleteRedeemCode(code: string): Promise<void> {
   }
   delete localDb.codes[cleanCode];
   saveLocalDb();
+}
+
+export async function adminResetUserCredits(targetUserId: string): Promise<UserProfile> {
+  const now = new Date().toISOString();
+  const sb = getSupabase();
+  if (sb) {
+    const { error } = await sb
+      .from('nas_users')
+      .update({
+        daily_texts: 0,
+        daily_photos_sent: 0,
+        daily_photos_generated: 0,
+        daily_voice_calls: 0,
+        usage_reset_at: now,
+      })
+      .eq('id', targetUserId);
+    if (error) throw new Error(error.message);
+    const updated = await getUserById(targetUserId);
+    if (!updated) throw new Error('User not found.');
+    return updated;
+  }
+
+  const u = localDb.users[targetUserId];
+  if (!u) throw new Error('User not found.');
+  u.dailyTexts = 0;
+  u.dailyPhotosSent = 0;
+  u.dailyPhotosGenerated = 0;
+  u.dailyVoiceCalls = 0;
+  u.usageResetAt = now;
+  saveLocalDb();
+  return toUserProfile(u);
+}
+
+// --- Site Settings & Staff Password Helpers ---
+
+async function readStoredSiteSettings(): Promise<StoredSiteSettings> {
+  const sb = getSupabase();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('nas_site_settings')
+        .select('*')
+        .eq('id', 'global')
+        .maybeSingle();
+      if (!error && data) {
+        const mapped: StoredSiteSettings = {
+          sitePaused: Boolean(data.site_paused),
+          aiPaused: Boolean(data.ai_paused),
+          pauseMessage: String(data.pause_message || ''),
+          refreshVersion: Number(data.refresh_version || 0),
+          staffPasswordHash: data.staff_password_hash ? String(data.staff_password_hash) : null,
+        };
+        localDb.siteSettings = mapped;
+        return mapped;
+      }
+    } catch {
+      // Fallback to local memory/store if nas_site_settings table does not exist yet
+    }
+  }
+  return { ...DEFAULT_SITE_SETTINGS, ...localDb.siteSettings };
+}
+
+async function persistStoredSiteSettings(next: StoredSiteSettings): Promise<void> {
+  localDb.siteSettings = next;
+  saveLocalDb();
+
+  const sb = getSupabase();
+  if (sb) {
+    const { error } = await sb.from('nas_site_settings').upsert({
+      id: 'global',
+      site_paused: next.sitePaused,
+      ai_paused: next.aiPaused,
+      pause_message: next.pauseMessage,
+      refresh_version: next.refreshVersion,
+      staff_password_hash: next.staffPasswordHash,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      throw new Error(
+        error.message.includes('nas_site_settings')
+          ? 'Please run the updated Supabase SQL schema in the Admin tab to sync site controls online.'
+          : error.message
+      );
+    }
+  }
+}
+
+export async function getSiteSettings(): Promise<SiteSettings> {
+  const stored = await readStoredSiteSettings();
+  return {
+    sitePaused: stored.sitePaused,
+    aiPaused: stored.aiPaused,
+    pauseMessage: stored.pauseMessage,
+    refreshVersion: stored.refreshVersion,
+  };
+}
+
+export async function updateSiteSettings(patch: {
+  sitePaused?: boolean;
+  aiPaused?: boolean;
+  pauseMessage?: string;
+}): Promise<SiteSettings> {
+  const current = await readStoredSiteSettings();
+  const next: StoredSiteSettings = {
+    ...current,
+    sitePaused: patch.sitePaused !== undefined ? Boolean(patch.sitePaused) : current.sitePaused,
+    aiPaused: patch.aiPaused !== undefined ? Boolean(patch.aiPaused) : current.aiPaused,
+    pauseMessage:
+      patch.pauseMessage !== undefined
+        ? patch.pauseMessage.trim().slice(0, 240)
+        : current.pauseMessage,
+  };
+  await persistStoredSiteSettings(next);
+  return {
+    sitePaused: next.sitePaused,
+    aiPaused: next.aiPaused,
+    pauseMessage: next.pauseMessage,
+    refreshVersion: next.refreshVersion,
+  };
+}
+
+export async function bumpSiteRefreshVersion(): Promise<SiteSettings> {
+  const current = await readStoredSiteSettings();
+  const nextVersion = Math.max(Date.now(), current.refreshVersion + 1);
+  const next: StoredSiteSettings = {
+    ...current,
+    refreshVersion: nextVersion,
+  };
+  await persistStoredSiteSettings(next);
+  return {
+    sitePaused: next.sitePaused,
+    aiPaused: next.aiPaused,
+    pauseMessage: next.pauseMessage,
+    refreshVersion: next.refreshVersion,
+  };
+}
+
+export async function resetWebsiteState(): Promise<SiteSettings> {
+  const current = await readStoredSiteSettings();
+  const now = new Date().toISOString();
+  const nextVersion = Math.max(Date.now(), current.refreshVersion + 1);
+
+  const sb = getSupabase();
+  if (sb) {
+    await sb.from('nas_messages').delete().neq('id', '');
+    await sb.from('nas_chats').delete().neq('id', '');
+    await sb.from('nas_projects').delete().neq('id', '');
+    await sb.from('nas_scheduled_tasks').delete().neq('id', '');
+    await sb.from('nas_users').delete().eq('is_guest', true);
+    await sb
+      .from('nas_users')
+      .update({
+        daily_texts: 0,
+        daily_photos_sent: 0,
+        daily_photos_generated: 0,
+        daily_voice_calls: 0,
+        usage_reset_at: now,
+      })
+      .neq('id', '');
+  }
+
+  localDb.projects = {};
+  localDb.chats = {};
+  localDb.messages = {};
+  localDb.tasks = {};
+  for (const [uid, user] of Object.entries(localDb.users)) {
+    if (user.isGuest) {
+      delete localDb.users[uid];
+    } else {
+      user.dailyTexts = 0;
+      user.dailyPhotosSent = 0;
+      user.dailyPhotosGenerated = 0;
+      user.dailyVoiceCalls = 0;
+      user.usageResetAt = now;
+    }
+  }
+
+  const nextSettings: StoredSiteSettings = {
+    sitePaused: false,
+    aiPaused: false,
+    pauseMessage: '',
+    refreshVersion: nextVersion,
+    staffPasswordHash: current.staffPasswordHash,
+  };
+  await persistStoredSiteSettings(nextSettings);
+
+  return {
+    sitePaused: nextSettings.sitePaused,
+    aiPaused: nextSettings.aiPaused,
+    pauseMessage: nextSettings.pauseMessage,
+    refreshVersion: nextSettings.refreshVersion,
+  };
+}
+
+export async function getStaffPasswordStatus(): Promise<{
+  configured: boolean;
+  authSource: 'env' | 'claimed' | 'unconfigured';
+}> {
+  if (process.env.STAFF_PASSWORD?.trim()) {
+    return { configured: true, authSource: 'env' };
+  }
+  const current = await readStoredSiteSettings();
+  if (current.staffPasswordHash) {
+    return { configured: true, authSource: 'claimed' };
+  }
+  return { configured: false, authSource: 'unconfigured' };
+}
+
+export async function claimInitialStaffPassword(password: string): Promise<void> {
+  if (process.env.STAFF_PASSWORD?.trim()) {
+    throw new Error('Staff password is already configured in environment secrets.');
+  }
+  const trimmed = password.trim();
+  if (trimmed.length < 6) {
+    throw new Error('Staff password must be at least 6 characters.');
+  }
+  const current = await readStoredSiteSettings();
+  if (current.staffPasswordHash) {
+    throw new Error('Staff password has already been claimed.');
+  }
+  const next: StoredSiteSettings = {
+    ...current,
+    staffPasswordHash: hashPassword(trimmed),
+  };
+  await persistStoredSiteSettings(next);
+}
+
+export async function verifyStaffPasswordAttempt(password: string): Promise<boolean> {
+  const envPassword = process.env.STAFF_PASSWORD?.trim();
+  if (envPassword) {
+    const a = crypto.createHash('sha256').update(password).digest();
+    const b = crypto.createHash('sha256').update(envPassword).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  const current = await readStoredSiteSettings();
+  return verifyPassword(password, current.staffPasswordHash);
 }

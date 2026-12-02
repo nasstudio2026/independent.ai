@@ -13,7 +13,7 @@ import {
   parseCookieValue,
   SESSION_COOKIE_NAME,
 } from './server/router.js';
-import { checkAndIncrementUsage, verifySessionToken } from './server/store.js';
+import { checkAndIncrementUsage, getSiteSettings, verifySessionToken } from './server/store.js';
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -71,6 +71,24 @@ async function startServer(): Promise<void> {
 
       if (!userId) {
         clientWs.send(JSON.stringify({ error: 'Authentication required for Voice mode.' }));
+        clientWs.close();
+        return;
+      }
+
+      const siteSettings = await getSiteSettings();
+      if (siteSettings.sitePaused) {
+        clientWs.send(
+          JSON.stringify({
+            error: siteSettings.pauseMessage || 'Website is currently paused by the owner.',
+          })
+        );
+        clientWs.close();
+        return;
+      }
+      if (siteSettings.aiPaused) {
+        clientWs.send(
+          JSON.stringify({ error: 'All AIs are currently paused by the owner.' })
+        );
         clientWs.close();
         return;
       }

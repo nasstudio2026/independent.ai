@@ -96,6 +96,13 @@ export interface RedeemCode {
   createdAt: string;
 }
 
+export interface SiteSettings {
+  sitePaused: boolean;
+  aiPaused: boolean;
+  pauseMessage: string;
+  refreshVersion: number;
+}
+
 export const TIER_LIMITS: Record<Tier, TierLimits> = {
   guest: {
     dailyTexts: 10,

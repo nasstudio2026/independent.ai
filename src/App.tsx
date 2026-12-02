@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
-import { PanelLeft } from 'lucide-react';
-import { AdminPage } from './components/AdminPage';
+import React, { useEffect, useRef, useState } from 'react';
+import { BotOff, Lock, PanelLeft, PauseCircle, RefreshCw } from 'lucide-react';
 import { ChatView } from './components/ChatView';
 import { ExploreView } from './components/ExploreView';
 import { ImagesView } from './components/ImagesView';
@@ -22,6 +21,7 @@ import type {
   GeneratedImageItem,
   Project,
   ScheduledTask,
+  SiteSettings,
   UploadedImage,
   UserProfile,
 } from './types';
@@ -46,6 +46,13 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>({
+    sitePaused: false,
+    aiPaused: false,
+    pauseMessage: '',
+    refreshVersion: 0,
+  });
+  const baselineRefreshVersionRef = useRef<number | null>(null);
 
   useEffect(() => {
     function onPopState() {
@@ -53,6 +60,50 @@ export default function App() {
     }
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  async function fetchSiteStatus() {
+    try {
+      const res = await apiFetch('/api/site-status');
+      if (!res.ok) return;
+      const data = await readJsonSafe<SiteSettings>(res);
+      if (typeof data.refreshVersion === 'number') {
+        const isStaffRoute =
+          window.location.pathname === '/staff-access' || window.location.pathname === '/admin';
+        if (baselineRefreshVersionRef.current === null) {
+          baselineRefreshVersionRef.current = data.refreshVersion;
+        } else if (data.refreshVersion > baselineRefreshVersionRef.current) {
+          baselineRefreshVersionRef.current = data.refreshVersion;
+          if (!isStaffRoute) {
+            window.location.reload();
+            return;
+          }
+        }
+      }
+      setSiteSettings({
+        sitePaused: Boolean(data.sitePaused),
+        aiPaused: Boolean(data.aiPaused),
+        pauseMessage: typeof data.pauseMessage === 'string' ? data.pauseMessage : '',
+        refreshVersion: typeof data.refreshVersion === 'number' ? data.refreshVersion : 0,
+      });
+    } catch {
+      // Ignore transient polling failures
+    }
+  }
+
+  useEffect(() => {
+    void fetchSiteStatus();
+    const interval = window.setInterval(() => {
+      void fetchSiteStatus();
+    }, 12000);
+    const onFocus = () => {
+      void fetchSiteStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -334,25 +385,57 @@ export default function App() {
     );
   }
 
-  if (routePath === '/admin') {
-    return (
-      <AdminPage
-        user={user}
-        token={token}
-        onAuthenticated={handleAuthenticated}
-        onExitAdmin={() => navigateTo('/')}
-      />
-    );
-  }
-
-  if (routePath === '/staff-access') {
+  if (routePath === '/staff-access' || routePath === '/admin') {
     return (
       <SecretPasswordPage
         onBack={() => {
           setActiveSection('explore');
           navigateTo('/');
         }}
+        onSiteSettingsChanged={(next) => {
+          baselineRefreshVersionRef.current = next.refreshVersion;
+          setSiteSettings(next);
+        }}
       />
+    );
+  }
+
+  if (siteSettings.sitePaused) {
+    return (
+      <div className="min-h-screen bg-[#FAFAFA] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-black/10 rounded-2xl p-8 text-center space-y-5 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center mx-auto text-red-600">
+            <PauseCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl font-bold tracking-tight text-[#141414]">
+              Website Temporarily Paused
+            </h1>
+            <p className="text-sm text-[#4B5563] leading-relaxed">
+              {siteSettings.pauseMessage ||
+                'Independent. is currently paused by the owner. Please check back shortly.'}
+            </p>
+          </div>
+          <div className="flex flex-col items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => void fetchSiteStatus()}
+              className="px-4 py-2 rounded-xl bg-[#141414] hover:bg-[#262626] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Check Again</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('/staff-access')}
+              className="text-xs text-[#9CA3AF] hover:text-[#4B5563] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Lock className="w-3 h-3" />
+              <span>Owner / Staff Access</span>
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -387,7 +470,6 @@ export default function App() {
         user={user}
         onOpenUpgrade={() => setUpgradeOpen(true)}
         onLogout={handleLogout}
-        onOpenAdmin={() => navigateTo('/admin')}
         onSwitchToLogin={handleSwitchToLogin}
       />
 
@@ -421,6 +503,15 @@ export default function App() {
 
         {/* Main Content Viewport */}
         <main className="flex-1 flex flex-col min-h-0 overflow-y-auto">
+          {siteSettings.aiPaused && (
+            <div className="px-4 sm:px-6 py-2.5 bg-orange-50 border-b border-orange-200 text-xs text-[#9A3412] flex items-center justify-center gap-2 shrink-0">
+              <BotOff className="w-4 h-4 shrink-0 text-[#EA580C]" />
+              <span>
+                All AI features (chat, photo analysis, image generation, scheduled AI runs, and
+                voice) are temporarily paused by the owner.
+              </span>
+            </div>
+          )}
           {activeSection === 'chat' && (
             <ChatView
               activeChatId={activeChatId}

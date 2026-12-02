@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Mic,
   Plus,
-  Shield,
   SquarePen,
   Trash2,
   Zap,
@@ -37,7 +36,6 @@ interface SidebarProps {
   user: UserProfile;
   onOpenUpgrade: () => void;
   onLogout: () => void;
-  onOpenAdmin: () => void;
   onSwitchToLogin: () => void;
 }
 
@@ -59,7 +57,6 @@ export function Sidebar({
   user,
   onOpenUpgrade,
   onLogout,
-  onOpenAdmin,
   onSwitchToLogin,
 }: SidebarProps) {
   const [creatingProject, setCreatingProject] = useState(false);
@@ -380,18 +377,6 @@ export function Sidebar({
               >
                 <Zap className="w-3.5 h-3.5 text-[#EA580C]" />
                 <span>Upgrade · Redeem</span>
-              </button>
-            )}
-
-            {user.isAdmin && (
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-black/12 text-[#141414] rounded-lg hover:bg-[#FAFAFA] transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                title="Admin console"
-              >
-                <Shield className="w-3.5 h-3.5 text-[#EA580C]" />
-                <span>Admin</span>
               </button>
             )}
           </div>
