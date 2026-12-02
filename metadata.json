@@ -1,0 +1,6 @@
+{
+  "name": "Independent. — Nas Studio AI",
+  "description": "Nas Studio AI vision and voice assistant. Sees your photos, makes new ones, reads links, and talks with you in real time.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
