@@ -15,7 +15,7 @@ import { Sidebar, type NavSection } from './components/Sidebar';
 import { UpgradeModal } from './components/UpgradeModal';
 import { VoiceView } from './components/VoiceView';
 import { WelcomeScreen } from './components/WelcomeScreen';
-import { apiFetch } from './lib/api';
+import { apiFetch, readJsonSafe } from './lib/api';
 import type {
   ChatMessage,
   ChatSession,
@@ -61,7 +61,7 @@ export default function App() {
       try {
         const res = await apiFetch('/api/auth/me');
         if (!res.ok) return;
-        const data = await res.json();
+        const data = await readJsonSafe<{ user?: UserProfile; token?: string }>(res);
         if (cancelled) return;
         if (data.user && data.token) {
           setUser(data.user);
@@ -108,7 +108,13 @@ export default function App() {
     try {
       const res = await apiFetch('/api/workspace', {}, authToken);
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await readJsonSafe<{
+        user?: UserProfile;
+        projects?: Project[];
+        chats?: ChatSession[];
+        tasks?: ScheduledTask[];
+        generatedImages?: GeneratedImageItem[];
+      }>(res);
       const loadedUser: UserProfile | undefined = data.user;
       if (loadedUser) setUser(loadedUser);
       const loadedChats: ChatSession[] = data.chats || [];
@@ -129,7 +135,7 @@ export default function App() {
           setActiveChatId(targetChat.id);
           const msgRes = await apiFetch(`/api/chats/${targetChat.id}/messages`, {}, authToken);
           if (msgRes.ok) {
-            const msgData = await msgRes.json();
+            const msgData = await readJsonSafe<{ messages?: ChatMessage[] }>(msgRes);
             setMessages(msgData.messages || []);
           }
         }
@@ -176,7 +182,7 @@ export default function App() {
     setChatError(null);
     try {
       const res = await apiFetch(`/api/chats/${chatId}/messages`, {}, token);
-      const data = await res.json();
+      const data = await readJsonSafe<{ messages?: ChatMessage[] }>(res);
       if (res.ok) {
         setMessages(data.messages || []);
       }
@@ -204,10 +210,11 @@ export default function App() {
       },
       token
     );
-    const data = await res.json();
-    if (res.ok && data.project) {
-      setProjects((prev) => [data.project, ...prev]);
-      setActiveProjectId(data.project.id);
+    const data = await readJsonSafe<{ project?: Project }>(res);
+    const createdProject = data.project;
+    if (res.ok && createdProject) {
+      setProjects((prev) => [createdProject, ...prev]);
+      setActiveProjectId(createdProject.id);
     }
   }
 
@@ -260,21 +267,28 @@ export default function App() {
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{
+        error?: string;
+        user?: UserProfile;
+        chat?: ChatSession;
+        userMessage: ChatMessage;
+        assistantMessage: ChatMessage;
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Could not send message.');
       }
 
       if (data.user) setUser(data.user);
-      if (data.chat) {
-        setActiveChatId(data.chat.id);
-        rememberActiveChat(user?.id, data.chat.id);
+      const updatedChat = data.chat;
+      if (updatedChat) {
+        setActiveChatId(updatedChat.id);
+        rememberActiveChat(user?.id, updatedChat.id);
         setChats((prev) => {
-          const exists = prev.some((c) => c.id === data.chat.id);
+          const exists = prev.some((c) => c.id === updatedChat.id);
           if (exists) {
-            return [data.chat, ...prev.filter((c) => c.id !== data.chat.id)];
+            return [updatedChat, ...prev.filter((c) => c.id !== updatedChat.id)];
           }
-          return [data.chat, ...prev];
+          return [updatedChat, ...prev];
         });
       }
 
@@ -284,13 +298,14 @@ export default function App() {
         data.assistantMessage,
       ]);
 
-      if (data.assistantMessage?.generatedImage) {
+      const genImgUrl = data.assistantMessage?.generatedImage;
+      if (genImgUrl) {
         setGeneratedImages((prev) => [
           {
             id: data.assistantMessage.id,
-            chatId: data.chat?.id || activeChatId || '',
+            chatId: updatedChat?.id || activeChatId || '',
             prompt: payload.text || 'Generated image',
-            dataUrl: data.assistantMessage.generatedImage,
+            dataUrl: genImgUrl,
             createdAt: data.assistantMessage.createdAt,
           },
           ...prev,

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, Eye, Sparkles } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonSafe } from '../lib/api';
 import type { UserProfile } from '../types';
 
 interface WelcomeScreenProps {
@@ -21,7 +21,7 @@ export function WelcomeScreen({ onAuthenticated, initialMode = 'welcome' }: Welc
     setLoading(true);
     try {
       const res = await apiFetch('/api/auth/guest', { method: 'POST' });
-      const data = await res.json();
+      const data = await readJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not start guest session.');
       onAuthenticated(data.user, data.token);
     } catch (err) {
@@ -42,7 +42,7 @@ export function WelcomeScreen({ onAuthenticated, initialMode = 'welcome' }: Welc
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, name }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Authentication failed.');
       onAuthenticated(data.user, data.token);
     } catch (err) {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download, Image as ImageIcon, KeyRound, Sparkles } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonSafe } from '../lib/api';
 import type { GeneratedImageItem, UserProfile } from '../types';
 
 interface ImagesViewProps {
@@ -37,7 +37,11 @@ export function ImagesView({
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{
+        image: GeneratedImageItem;
+        user: UserProfile;
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not generate image.');
       onImageCreated(data.image, data.user);
       setPrompt('');

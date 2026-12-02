@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Gift, X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonSafe } from '../lib/api';
 import { TIER_LIMITS, type UserProfile } from '../types';
 
 interface UpgradeModalProps {
@@ -42,7 +42,7 @@ export function UpgradeModal({
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{ user: UserProfile; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not redeem code.');
       onUserUpdated(data.user);
       setCode('');

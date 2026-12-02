@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CalendarClock, Play, Plus, Trash2 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonSafe } from '../lib/api';
 import type { ScheduledTask, UserProfile } from '../types';
 
 interface ScheduledTasksViewProps {
@@ -40,7 +40,7 @@ export function ScheduledTasksView({
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{ task: ScheduledTask; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not create task.');
       onTaskCreated(data.task);
       setTitle('');
@@ -57,7 +57,11 @@ export function ScheduledTasksView({
     setRunningId(taskId);
     try {
       const res = await apiFetch(`/api/tasks/${taskId}/run`, { method: 'POST' }, token);
-      const data = await res.json();
+      const data = await readJsonSafe<{
+        task: ScheduledTask;
+        user: UserProfile;
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not run task.');
       onTaskUpdated(data.task, data.user);
     } catch (err) {

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Check, Copy, Database, Plus, Shield, Trash2 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonSafe } from '../lib/api';
 import type { RedeemCode, UserProfile } from '../types';
 
 interface AdminPageProps {
@@ -37,7 +37,13 @@ export function AdminPage({ user, token, onAuthenticated, onExitAdmin }: AdminPa
     setError(null);
     try {
       const res = await apiFetch('/api/admin/overview', {}, token);
-      const data = await res.json();
+      const data = await readJsonSafe<{
+        users?: UserProfile[];
+        codes?: RedeemCode[];
+        storageMode?: 'supabase' | 'local';
+        supabaseSchemaSql?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Access denied.');
       setUsers(data.users || []);
       setCodes(data.codes || []);
@@ -66,7 +72,7 @@ export function AdminPage({ user, token, onAuthenticated, onExitAdmin }: AdminPa
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Login failed.');
       onAuthenticated(data.user, data.token);
     } catch (err) {
@@ -89,7 +95,7 @@ export function AdminPage({ user, token, onAuthenticated, onExitAdmin }: AdminPa
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{ user: UserProfile; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not update user.');
       setUsers((prev) => prev.map((u) => (u.id === userId ? data.user : u)));
     } catch (err) {
@@ -117,7 +123,7 @@ export function AdminPage({ user, token, onAuthenticated, onExitAdmin }: AdminPa
         },
         token
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{ code: RedeemCode; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to create code.');
       setCodes((prev) => [data.code, ...prev]);
       setCustomCode('');

@@ -60,7 +60,11 @@ interface LocalDbSchema {
 }
 
 const IS_SERVERLESS = Boolean(
-  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+  process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.NETLIFY ||
+    process.env.DEPLOY_URL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME
 );
 const DATA_DIR = IS_SERVERLESS
   ? path.join('/tmp', 'nas-studio-data')
