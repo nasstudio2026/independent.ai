@@ -1085,24 +1085,56 @@ export async function deleteScheduledTask(userId: string, taskId: string): Promi
   }
 }
 
+function parseNasFiveDigitTier(code: string): 'pro' | 'premium' | null {
+  const match = code.match(/^NAS-(\d{5})$/);
+  if (!match) return null;
+  const sum = match[1].split('').reduce((acc, ch) => acc + Number(ch), 0);
+  if (sum === 25) return 'pro';
+  if (sum === 35) return 'premium';
+  return null;
+}
+
 export async function redeemUpgradeCode(userId: string, rawCode: string): Promise<UserProfile> {
   const code = rawCode.trim().toUpperCase();
   if (!code) throw new Error('Please enter a redeem code.');
 
   const profile = await getUserById(userId);
   if (!profile) throw new Error('User not found.');
-  if (profile.isGuest) {
-    throw new Error('Please log in or sign up for an account before redeeming an upgrade code.');
-  }
 
   const sb = getSupabase();
+
+  if (/^NAS-\d{5}$/.test(code)) {
+    const unlockedTier = parseNasFiveDigitTier(code);
+    if (!unlockedTier) {
+      throw new Error('Invalid redeem code. Please check your code and try again.');
+    }
+    const expiresAt = new Date(Date.now() + 30 * DAY_MS).toISOString();
+
+    if (sb) {
+      const { error } = await sb
+        .from('nas_users')
+        .update({ tier: unlockedTier, tier_expires_at: expiresAt })
+        .eq('id', userId);
+      if (error) throw new Error(error.message);
+      return (await getUserById(userId))!;
+    }
+
+    const user = localDb.users[userId];
+    user.tier = unlockedTier;
+    user.tierExpiresAt = expiresAt;
+    saveLocalDb();
+    return toUserProfile(user);
+  }
+
   if (sb) {
     const { data: codeRow, error } = await sb
       .from('nas_redeem_codes')
       .select('*')
       .eq('code', code)
       .maybeSingle();
-    if (error || !codeRow) throw new Error('Invalid or unknown redeem code.');
+    if (error || !codeRow) {
+      throw new Error('Invalid redeem code. Codes must start with NAS- followed by 5 digits (e.g. NAS-47583).');
+    }
 
     const maxUses = Number(codeRow.max_uses || 1);
     const usesCount = Number(codeRow.uses_count || 0);
@@ -1128,7 +1160,9 @@ export async function redeemUpgradeCode(userId: string, rawCode: string): Promis
   }
 
   const codeRecord = localDb.codes[code];
-  if (!codeRecord) throw new Error('Invalid or unknown redeem code.');
+  if (!codeRecord) {
+    throw new Error('Invalid redeem code. Codes must start with NAS- followed by 5 digits (e.g. NAS-47583).');
+  }
   if (codeRecord.usesCount >= codeRecord.maxUses) {
     throw new Error('This redeem code has already reached its usage limit.');
   }

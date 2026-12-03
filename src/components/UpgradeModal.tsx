@@ -12,6 +12,32 @@ interface UpgradeModalProps {
   onSwitchToLogin: () => void;
 }
 
+const REDEEMED_CODES_STORAGE_KEY = 'nas_redeemed_codes_v1';
+
+function getRedeemedCodesOnBrowser(): string[] {
+  try {
+    const raw = localStorage.getItem(REDEEMED_CODES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function markCodeRedeemedOnBrowser(code: string): void {
+  try {
+    const existing = getRedeemedCodesOnBrowser();
+    if (!existing.includes(code)) {
+      localStorage.setItem(REDEEMED_CODES_STORAGE_KEY, JSON.stringify([...existing, code]));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function UpgradeModal({
   open,
   onClose,
@@ -31,6 +57,27 @@ export function UpgradeModal({
     e.preventDefault();
     setError(null);
     setSuccess(null);
+
+    const normalizedCode = code.trim().toUpperCase();
+    if (!normalizedCode) {
+      setError('Please enter a redeem code (e.g. NAS-47583).');
+      return;
+    }
+
+    if (getRedeemedCodesOnBrowser().includes(normalizedCode)) {
+      setError(`Code ${normalizedCode} has already been redeemed on this browser.`);
+      return;
+    }
+
+    const match = normalizedCode.match(/^NAS-(\d{5})$/);
+    if (match) {
+      const digitSum = match[1].split('').reduce((sum, ch) => sum + Number(ch), 0);
+      if (digitSum !== 25 && digitSum !== 35) {
+        setError('Invalid redeem code. Please check your code and try again.');
+        return;
+      }
+    }
+
     setLoading(true);
     try {
       const res = await apiFetch(
@@ -38,17 +85,25 @@ export function UpgradeModal({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify({ code: normalizedCode }),
         },
         token
       );
       const data = await readJsonSafe<{ user: UserProfile; error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not redeem code.');
+      if (!res.ok) throw new Error(data.error || 'Invalid redeem code.');
+
+      markCodeRedeemedOnBrowser(normalizedCode);
       onUserUpdated(data.user);
       setCode('');
-      setSuccess(`Upgraded to ${data.user.tier.toUpperCase()} tier!`);
+      const unlockedLabel =
+        data.user.tier === 'premium'
+          ? 'Premium'
+          : data.user.tier === 'pro'
+            ? 'Pro'
+            : data.user.tier.toUpperCase();
+      setSuccess(`${unlockedLabel} plan unlocked for 30 days!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to redeem code.');
+      setError(err instanceof Error ? err.message : 'Invalid redeem code.');
     } finally {
       setLoading(false);
     }
@@ -117,37 +172,37 @@ export function UpgradeModal({
             <span>Redeem Code</span>
           </div>
 
-          {user.isGuest ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[#4B5563]">
-              <span>Log in or sign up for a free account first to redeem a 30-day code.</span>
+          <form onSubmit={handleRedeem} className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="Enter 30-day code (e.g. NAS-47583)"
+              className="flex-1 px-3.5 py-2 text-sm font-mono bg-white border border-black/15 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#EA580C]/30 focus:border-[#EA580C]"
+            />
+            <button
+              type="submit"
+              disabled={loading || !code.trim()}
+              className="px-5 py-2 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-sm font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {loading ? 'Redeeming...' : 'Redeem Code'}
+            </button>
+          </form>
+
+          {user.isGuest && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B7280]">
+              <span>Using Guest mode. Log in or sign up to keep upgrades synced to your account.</span>
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onSwitchToLogin();
                 }}
-                className="px-4 py-2 rounded-lg bg-[#141414] text-white text-xs font-medium hover:bg-[#262626] cursor-pointer whitespace-nowrap"
+                className="text-[#141414] font-medium underline underline-offset-2 hover:text-[#EA580C] cursor-pointer whitespace-nowrap"
               >
                 Log In / Sign Up
               </button>
             </div>
-          ) : (
-            <form onSubmit={handleRedeem} className="flex flex-col sm:flex-row gap-2.5">
-              <input
-                type="text"
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="Enter 30-day code (e.g. NAS-PRO-...)"
-                className="flex-1 px-3.5 py-2 text-sm font-mono bg-white border border-black/15 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#EA580C]/30 focus:border-[#EA580C]"
-              />
-              <button
-                type="submit"
-                disabled={loading || !code.trim()}
-                className="px-5 py-2 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-sm font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                {loading ? 'Redeeming...' : 'Redeem Code'}
-              </button>
-            </form>
           )}
 
           {error && <div className="text-xs text-red-600">{error}</div>}
