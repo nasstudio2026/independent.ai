@@ -84,8 +84,8 @@ export function SecretPasswordPage({
 
   async function handleClaimPassword(e: React.FormEvent) {
     e.preventDefault();
-    if (password.trim().length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.trim().length < 4) {
+      setError('Password must be at least 4 characters.');
       return;
     }
     if (password !== confirmPassword) {
@@ -211,17 +211,17 @@ export function SecretPasswordPage({
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={4}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Create staff password (min 6 chars)"
+                placeholder="Create staff password (min 4 chars)"
                 autoFocus
                 className="w-full px-3.5 py-2.5 text-sm border border-black/15 rounded-xl focus:outline-none focus:border-[#EA580C]"
               />
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={4}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Confirm password"

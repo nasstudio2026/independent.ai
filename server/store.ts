@@ -1333,8 +1333,8 @@ export async function claimInitialStaffPassword(password: string): Promise<void>
     throw new Error('Staff password is already configured in environment secrets.');
   }
   const trimmed = password.trim();
-  if (trimmed.length < 6) {
-    throw new Error('Staff password must be at least 6 characters.');
+  if (trimmed.length < 4) {
+    throw new Error('Staff password must be at least 4 characters.');
   }
   const current = await readStoredSiteSettings();
   if (current.staffPasswordHash) {
