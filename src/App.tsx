@@ -45,6 +45,7 @@ export default function App() {
 
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>({
     sitePaused: false,
@@ -53,6 +54,8 @@ export default function App() {
     refreshVersion: 0,
   });
   const baselineRefreshVersionRef = useRef<number | null>(null);
+  const tokenRef = useRef<string | null>(null);
+  tokenRef.current = token;
 
   useEffect(() => {
     function onPopState() {
@@ -64,9 +67,34 @@ export default function App() {
 
   async function fetchSiteStatus() {
     try {
-      const res = await apiFetch('/api/site-status');
+      const res = await apiFetch('/api/site-status', {}, tokenRef.current);
       if (!res.ok) return;
-      const data = await readJsonSafe<SiteSettings>(res);
+      const data = await readJsonSafe<
+        SiteSettings & {
+          sessionStatus?: 'none' | 'valid' | 'kicked' | 'banned';
+          sessionNotice?: string;
+        }
+      >(res);
+      if (
+        tokenRef.current &&
+        (data.sessionStatus === 'kicked' || data.sessionStatus === 'banned')
+      ) {
+        setToken(null);
+        setUser(null);
+        setProjects([]);
+        setChats([]);
+        setMessages([]);
+        setTasks([]);
+        setGeneratedImages([]);
+        setActiveChatId(null);
+        setActiveProjectId(null);
+        setAuthNotice(
+          data.sessionNotice ||
+            (data.sessionStatus === 'banned'
+              ? 'Your account has been banned by the owner.'
+              : 'You were kicked by staff. Please sign in again.')
+        );
+      }
       if (typeof data.refreshVersion === 'number') {
         const isStaffRoute =
           window.location.pathname === '/staff-access' || window.location.pathname === '/admin';
@@ -197,6 +225,7 @@ export default function App() {
   }
 
   function handleAuthenticated(nextUser: UserProfile, nextToken: string) {
+    setAuthNotice(null);
     setUser(nextUser);
     setToken(nextToken);
     setChatError(null);
@@ -207,6 +236,7 @@ export default function App() {
 
   function handleLogout() {
     void apiFetch('/api/auth/logout', { method: 'POST' }, token).catch(() => {});
+    setAuthNotice(null);
     setToken(null);
     setUser(null);
     setProjects([]);
@@ -444,6 +474,7 @@ export default function App() {
       <WelcomeScreen
         onAuthenticated={handleAuthenticated}
         initialMode={welcomeMode}
+        notice={authNotice}
       />
     );
   }

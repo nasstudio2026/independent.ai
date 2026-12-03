@@ -13,7 +13,12 @@ import {
   parseCookieValue,
   SESSION_COOKIE_NAME,
 } from './server/router.js';
-import { checkAndIncrementUsage, getSiteSettings, verifySessionToken } from './server/store.js';
+import {
+  checkAndIncrementUsage,
+  getSiteSettings,
+  getUserSessionState,
+  verifySessionPayload,
+} from './server/store.js';
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -67,13 +72,31 @@ async function startServer(): Promise<void> {
       const queryToken = reqUrl.searchParams.get('token') || '';
       const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
       const token = queryToken || cookieToken;
-      const userId = verifySessionToken(token);
+      const parsed = verifySessionPayload(token);
 
-      if (!userId) {
+      if (!parsed) {
         clientWs.send(JSON.stringify({ error: 'Authentication required for Voice mode.' }));
         clientWs.close();
         return;
       }
+
+      const sessionState = await getUserSessionState(parsed.userId);
+      if (!sessionState.exists) {
+        clientWs.send(JSON.stringify({ error: 'Session expired. Please sign in again.' }));
+        clientWs.close();
+        return;
+      }
+      if (sessionState.banned) {
+        clientWs.send(JSON.stringify({ error: 'Your account has been banned by the owner.' }));
+        clientWs.close();
+        return;
+      }
+      if (sessionState.sessionVersion !== parsed.sessionVersion) {
+        clientWs.send(JSON.stringify({ error: 'You were kicked by staff. Please sign in again.' }));
+        clientWs.close();
+        return;
+      }
+      const userId = parsed.userId;
 
       const siteSettings = await getSiteSettings();
       if (siteSettings.sitePaused) {

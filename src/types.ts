@@ -15,6 +15,8 @@ export interface UsageStats {
   usageResetAt: string;
 }
 
+export type StaffRole = 'admin' | 'high_rank' | 'owner';
+
 export interface UserProfile {
   id: string;
   email: string | null;
@@ -25,6 +27,9 @@ export interface UserProfile {
   tierExpiresAt: string | null;
   usage: UsageStats;
   limits: TierLimits;
+  banned?: boolean;
+  bannedReason?: string | null;
+  kickedAt?: string | null;
   createdAt: string;
 }
 
@@ -58,6 +63,27 @@ export interface ChatSession {
   title: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AdminChatSummary {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  isGuest: boolean;
+  title: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthLogEntry {
+  id: string;
+  userId: string;
+  email: string | null;
+  name: string;
+  event: 'login' | 'signup' | 'guest';
+  createdAt: string;
 }
 
 export interface Project {

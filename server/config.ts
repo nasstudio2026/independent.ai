@@ -76,8 +76,19 @@ create table if not exists public.nas_users (
   daily_photos_generated integer not null default 0,
   daily_voice_calls integer not null default 0,
   usage_reset_at timestamptz not null default now(),
+  banned boolean not null default false,
+  banned_at timestamptz,
+  banned_reason text,
+  kicked_at timestamptz,
+  session_version integer not null default 1,
   created_at timestamptz not null default now()
 );
+
+alter table public.nas_users add column if not exists banned boolean not null default false;
+alter table public.nas_users add column if not exists banned_at timestamptz;
+alter table public.nas_users add column if not exists banned_reason text;
+alter table public.nas_users add column if not exists kicked_at timestamptz;
+alter table public.nas_users add column if not exists session_version integer not null default 1;
 
 create table if not exists public.nas_projects (
   id text primary key,
@@ -137,9 +148,22 @@ create table if not exists public.nas_site_settings (
   pause_message text not null default '',
   refresh_version bigint not null default 0,
   staff_password_hash text,
+  role_hashes_json text,
   updated_at timestamptz not null default now()
+);
+
+alter table public.nas_site_settings add column if not exists role_hashes_json text;
+
+create table if not exists public.nas_auth_logs (
+  id text primary key,
+  user_id text not null,
+  email text,
+  name text not null,
+  event text not null check (event in ('login', 'signup', 'guest')),
+  created_at timestamptz not null default now()
 );
 
 create index if not exists idx_nas_chats_user on public.nas_chats(user_id, updated_at desc);
 create index if not exists idx_nas_messages_chat on public.nas_messages(chat_id, created_at asc);
-create index if not exists idx_nas_projects_user on public.nas_projects(user_id, created_at desc);`;
+create index if not exists idx_nas_projects_user on public.nas_projects(user_id, created_at desc);
+create index if not exists idx_nas_auth_logs_created on public.nas_auth_logs(created_at desc);`;
